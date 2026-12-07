@@ -3,5 +3,5 @@
     android:accessibilityEventTypes="typeWindowStateChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagDefault"
-    android:description="Shows the Dynamic Island over every app and fades it when the control center or notification shade opens."
+    android:description="@string/a11y_desc"
     android:notificationTimeout="100" />

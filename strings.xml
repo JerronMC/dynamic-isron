@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="a11y_desc">Shows the Dynamic Island over every app and fades it when the control center or notification shade opens.</string>
+</resources>
