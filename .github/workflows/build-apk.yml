@@ -28,7 +28,8 @@ jobs:
           set -e
           mkdir -p app/src/main/java/com/dynamicisron/app
           mkdir -p app/src/main/res/mipmap-xxxhdpi
-          mkdir -p app/src/main/res/xml
+          mkdir -p app/src/main/res/xml app/src/main/res/values
+          cp strings.xml app/src/main/res/values/strings.xml
           cp accessibility_config.xml app/src/main/res/xml/accessibility_config.xml
           cp *.java app/src/main/java/com/dynamicisron/app/
           cp AndroidManifest.xml app/src/main/AndroidManifest.xml
