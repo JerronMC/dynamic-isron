@@ -120,7 +120,7 @@ public class MainActivity extends Activity {
         col.addView(text(ti, 16, Color.WHITE, true, Gravity.START));
         col.addView(text(sub, 12, MUTED, false, Gravity.START));
         row.addView(col, lp(0, -2, 0, 0, 1f));
-        if (ok) row.addView(tick());
+        if (ok) { View ck = icon(Icons.CHECK, 0xFF34D399, 24); ((LinearLayout.LayoutParams) ck.getLayoutParams()).rightMargin = 0; row.addView(ck); }
         else {
             Button b = new Button(this);
             b.setText(btn); b.setAllCaps(false); b.setTextColor(Color.WHITE);
@@ -322,16 +322,6 @@ public class MainActivity extends Activity {
         t.setOnClickListener(l);
         t.setPadding(dp(12), dp(14), dp(12), dp(14));
         return t;
-    }
-
-    private View tick() {
-        View v = new View(this) {
-            @Override protected void onDraw(android.graphics.Canvas c) {
-                Icons.draw(c, Icons.CHECK, getWidth() / 2f, getHeight() / 2f, dp(11), 0xFF34D399);
-            }
-        };
-        v.setLayoutParams(new LinearLayout.LayoutParams(dp(32), dp(32)));
-        return v;
     }
 
     private LinearLayout card() {
