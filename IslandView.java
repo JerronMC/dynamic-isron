@@ -1,10 +1,13 @@
 package com.dynamicisron.app;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.os.Handler;
@@ -18,12 +21,17 @@ import android.view.View;
 
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 
 /** The Dynamic Island: spring-animated, liquid-glass, with Music / Timer / Clock / Torch / Face / Battery / Live pages. */
 final class IslandView extends View {
     static final int P_MUSIC = 0, P_TIMER = 1, P_CLOCK = 2, P_TORCH = 3, P_LOCK = 4, P_BATT = 5, P_NOTIF = 6, P_LIVE = 100;
-    private static final int A_PREV = 1, A_PLAY = 2, A_NEXT = 3, A_TORCH = 4, A_CANCEL = 5, A_START = 6;
+    private static final int A_PREV = 1, A_PLAY = 2, A_NEXT = 3, A_TORCH = 4, A_CANCEL = 5, A_START = 6, A_BACK = 7, A_COL = 10, A_CHIP = 20;
+    private static final int T_MUSIC = 0, T_TIMER = 1, T_TORCH = 2, T_LIVE = 3, T_NOTIF = 4;
+    private static final int[][] VALS = {{0, 1, 2, 3, 4, 5, 6, 7, 14, 30}, {0, 1, 2, 3, 4, 6, 8, 10, 12, 18},
+            {0, 1, 2, 5, 10, 15, 20, 30, 45, 59}, {0, 5, 10, 15, 20, 30, 40, 45, 50, 59}};
     private static final int[] TMAX = {99, 23, 59, 59};
     private static final String[] TLAB = {"Days", "Hours", "Min", "Sec"};
 
@@ -38,8 +46,8 @@ final class IslandView extends View {
     private final RectF rr = new RectF();
     private final RectF tmp = new RectF();
     private final Path path = new Path();
-    private final RectF[] btn = new RectF[6];
-    private final int[] btnId = new int[6];
+    private final RectF[] btn = new RectF[16];
+    private final int[] btnId = new int[16];
     private final RectF[] col = new RectF[4];
     private int nBtn;
     private boolean reg = true;
@@ -49,14 +57,33 @@ final class IslandView extends View {
     private boolean expanded, touched, running, bigWindow;
     private float curW, curH, vW, vH, tW, tH;
     private long last, pageStart;
-    private float downX, downY, lastY, dragAcc;
-    private int dragCol = -1;
+    private float downX, downY;
+    private int openCol = -1;                 // timer drop-down that is open (-1 none)
+    private int downTarget;                   // 0 none, 1 island, 100+i pill
+    private long ignoreTouchUntil;
     private final int[] tVal = new int[4];
     private String title = "", artist = "", app = "", nTitle = "", nText = "";
     private boolean playing;
     private Lyrics.Data lyr;
     private int lyrState; // 0 none, 1 loading, 2 ready
-    private float lyrF, torchGlow;
+    private float lyrF, torchGlow, bodyA;
+    private Bitmap art;
+    private boolean hidden;                   // control centre / shade is open
+    private int lockState, lockMethod;        // 0 scanning, 1 unlocked, 2 failed ; 1 face, 2 fingerprint
+    private long lockAt;
+    // pill style (V5)
+    private static final class Pill { int type, idx; String key; Bitmap icon; String title = "", text = ""; float h; long born; }
+    private final ArrayList<Pill> pillList = new ArrayList<>();
+    private final HashMap<String, Long> born = new HashMap<>(), until = new HashMap<>();
+    private final HashSet<String> activeSet = new HashSet<>();
+    private final ArrayList<String[]> nq = new ArrayList<>();      // {id, title, text, expireAt}
+    private final HashMap<String, Bitmap> nqIcon = new HashMap<>();
+    private final RectF[] pr = new RectF[6];
+    private final RectF pb = new RectF();
+    private final Rect srcR = new Rect();
+    private final HashMap<String, Long> snooze = new HashMap<>();
+    private long nid;
+    private int lastStackKey = -1;
     private final Runnable autoCollapse = () -> setExpanded(false);
 
     IslandView(HyperService svc, AnimConfig cfg) {
@@ -64,7 +91,8 @@ final class IslandView extends View {
         this.svc = svc;
         this.cfg = cfg;
         d = svc.getResources().getDisplayMetrics().density;
-        for (int i = 0; i < 6; i++) btn[i] = new RectF();
+        for (int i = 0; i < 16; i++) btn[i] = new RectF();
+        for (int i = 0; i < 6; i++) pr[i] = new RectF();
         for (int i = 0; i < 4; i++) col[i] = new RectF();
         edge.setStyle(Paint.Style.STROKE);
         t.setTextAlign(Paint.Align.CENTER);
@@ -90,8 +118,15 @@ final class IslandView extends View {
     private float collW() { return idleW() + (compact() ? 56 * d : 0); } // wings stay small: never covers the status bar
     private boolean showIdle() { return cfg.islandAlways || compact() || expanded; }
     private float pad() { return 16 * d; }
-    int windowW() { return (int) Math.ceil(bigWindow ? expW() : collW()) + (int) (2 * pad()); }
-    int windowH() { return (int) Math.ceil(bigWindow ? maxH() * 1.1f : idleH()) + (int) pad(); }
+    private float zs() { return cfg.islandZ / 100f; }
+    private float zf() { return Math.max(1f, zs()); }
+    private boolean wide() { return bigWindow || !pillList.isEmpty(); }
+    private float stackH() { float h = 0; for (Pill q : pillList) h += q.h * d + 7 * d; return h; }
+    int windowW() { return (int) Math.ceil((wide() ? expW() : collW()) * zf()) + (int) (2 * pad()); }
+    int windowH() {
+        float h = bigWindow ? maxH() * 1.1f : idleH() + (pillList.isEmpty() ? 0 : stackH() + 6 * d);
+        return (int) Math.ceil(h * zf()) + (int) pad();
+    }
 
     void applyConfig() {
         int keep = pages.isEmpty() || page >= pages.size() ? -1 : pages.get(page);
@@ -100,7 +135,7 @@ final class IslandView extends View {
         if (has(AnimConfig.F_TIMER)) pages.add(P_TIMER);
         if (has(AnimConfig.F_CLOCK)) pages.add(P_CLOCK);
         if (has(AnimConfig.F_TORCH)) pages.add(P_TORCH);
-        if (has(AnimConfig.F_LOCK)) pages.add(P_LOCK);
+        if (has(AnimConfig.F_LOCK) && svc.locked()) pages.add(P_LOCK); // lock-screen only
         if (has(AnimConfig.F_BATT)) pages.add(P_BATT);
         if (cfg.autoLive) for (int i = 0; i < svc.liveCount(); i++) pages.add(P_LIVE + i);
         if (pages.isEmpty()) pages.add(P_CLOCK);
@@ -112,11 +147,22 @@ final class IslandView extends View {
 
     // ------------------------------------------------------------------ state
 
-    void setMusic(String ti, String ar, String ap, boolean pl) {
-        title = ti == null ? "" : ti;
+    void setLock(int state, int method) {
+        lockState = state;
+        lockMethod = method;
+        lockAt = SystemClock.uptimeMillis();
+        kick();
+    }
+
+    void setMusic(String ti, String ar, String ap, boolean pl, Bitmap cover) {
+        String nt = ti == null ? "" : ti;
+        if (!nt.equals(title) || pl != playing) activeSet.remove("music");
+        art = cover;
+        title = nt;
         artist = ar == null ? "" : ar;
         app = ap == null ? "" : ap;
         playing = pl;
+        updatePills();
         retarget();
         kick();
     }
@@ -128,9 +174,9 @@ final class IslandView extends View {
         kick();
     }
 
-    void setLive() { applyConfig(); retarget(); }
+    void setLive() { applyConfig(); retarget(); updatePills(); }
 
-    void tick() { retarget(); if (!running) invalidate(); }
+    void tick() { retarget(); updatePills(); if (!running) invalidate(); }
 
     private void retarget() {
         if (expanded) return;
@@ -139,20 +185,33 @@ final class IslandView extends View {
         kick();
     }
 
-    void notif(String ti, String tx) {
+    void notif(String ti, String tx, Bitmap icon) {
         nTitle = ti;
         nText = tx;
-        flashPage(P_NOTIF, 3200);
+        if (cfg.pills) {
+            String id = "n" + (nid++);
+            nq.add(0, new String[]{id, ti, tx, String.valueOf(SystemClock.uptimeMillis() + 6500)});
+            if (icon != null) nqIcon.put(id, icon);
+            while (nq.size() > 3) { String[] g = nq.remove(nq.size() - 1); nqIcon.remove(g[0]); }
+            updatePills();
+            kick();
+        } else flashPage(P_NOTIF, 3200);
     }
 
+    /** Control centre / notification shade: the island hides completely (and stops catching touches). */
     void shade(boolean on) {
-        animate().alpha(on && cfg.shadeFade ? 0.15f : 1f).setDuration(on ? 180 : 260).start();
+        hidden = on && cfg.shadeFade;
+        if (hidden) { ui.removeCallbacks(autoCollapse); touched = false; if (expanded) setExpanded(false); }
+        animate().cancel();
+        animate().alpha(hidden ? 0f : 1f).setDuration(hidden ? 120 : 220).start();
     }
 
     /** Pops the island open on a page for ms, then closes it again. */
     void flashPage(int pg, long ms) {
         if (expanded && touched) return;
-        if (pg != P_NOTIF && !pages.contains(pg)) return;
+        if (hidden) return;
+        if (pg == P_LOCK && !has(AnimConfig.F_LOCK)) return;
+        if (pg != P_NOTIF && pg != P_LOCK && !pages.contains(pg)) return;
         goPage(pg, 1);
         touched = false;
         setExpanded(true);
@@ -181,6 +240,7 @@ final class IslandView extends View {
             tH = pageH(curPage);
             Sfx.play(cfg, Sfx.OPEN);
         } else {
+            ignoreTouchUntil = SystemClock.uptimeMillis() + 380; // taps while it is closing must not re-open it
             tW = collW();
             tH = idleH();
             prevPage = -1;
@@ -192,16 +252,7 @@ final class IslandView extends View {
 
     // -------------------------------------------------------------- animation
 
-    private float[] spring() {
-        float k, c;
-        switch (cfg.anim) {
-            case 1: k = 340f; c = 17f; break;   // bouncy
-            case 2: k = 620f; c = 44f; break;   // snappy
-            default: k = 260f; c = 27f;         // smooth (slight settle)
-        }
-        float sp = cfg.animSpeed / 100f;
-        return new float[]{k * sp * sp, c * sp};
-    }
+    private float[] spring() { return cfg.spring(); }
 
     private void kick() {
         if (running) return;
@@ -221,6 +272,13 @@ final class IslandView extends View {
             curW += vW * dt;
             vH += (s[0] * (tH - curH) - s[1] * vH) * dt;
             curH += vH * dt;
+            if (!expanded) { // never undershoot the camera hole while closing: this was the close flicker
+                if (curW < tW) { curW = tW; if (vW < 0) vW = 0; }
+                if (curH < tH) { curH = tH; if (vH < 0) vH = 0; }
+            }
+            float bt = expanded ? 1f : 0f;
+            bodyA += (bt - bodyA) * (1f - (float) Math.exp(-dt * (expanded ? 13f : 24f)));
+            if (Math.abs(bt - bodyA) < 0.01f) bodyA = bt; else moving = true;
             if (Math.abs(tW - curW) > 0.4f || Math.abs(vW) > 4f || Math.abs(tH - curH) > 0.4f || Math.abs(vH) > 4f) moving = true;
             else { curW = tW; curH = tH; vW = vH = 0f; }
             if (pt < 1f || Math.abs(ptV) > 0.01f) {
@@ -236,7 +294,10 @@ final class IslandView extends View {
             torchGlow += (tg - torchGlow) * (1f - (float) Math.exp(-dt * 9f));
             invalidate();
             if (!expanded && !moving && bigWindow) { bigWindow = false; svc.setIslandWindow(windowW(), windowH()); }
-            if (expanded || moving) postOnAnimation(this);
+            boolean young = false;
+            long nw = SystemClock.uptimeMillis();
+            for (Pill q : pillList) if (nw - q.born < 450) young = true;
+            if (expanded || moving || young) postOnAnimation(this);
             else running = false;
         }
     };
@@ -251,33 +312,45 @@ final class IslandView extends View {
     // -------------------------------------------------------------------- touch
 
     @Override public boolean onTouchEvent(MotionEvent e) {
+        if (hidden) return false;
+        float z = zs(), cxv = getWidth() / 2f;
+        float ex = cxv + (e.getX() - cxv) / z, ey = e.getY() / z;
         switch (e.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                downX = e.getX(); downY = lastY = e.getY();
-                touched = true;
-                dragCol = -1; dragAcc = 0;
+            case MotionEvent.ACTION_DOWN: {
+                downX = ex; downY = ey;
+                downTarget = 0;
                 ui.removeCallbacks(autoCollapse);
-                if (expanded && curPage == P_TIMER && svc.timerLeft() == 0)
-                    for (int i = 0; i < 4; i++) if (col[i].contains(downX, downY)) dragCol = i;
-                return true;
-            case MotionEvent.ACTION_MOVE:
-                if (dragCol >= 0) {
-                    dragAcc += lastY - e.getY();
-                    lastY = e.getY();
-                    int steps = (int) (dragAcc / (11 * d));
-                    if (steps != 0) {
-                        dragAcc -= steps * 11 * d;
-                        int nv = Math.max(0, Math.min(TMAX[dragCol], tVal[dragCol] + steps));
-                        if (nv != tVal[dragCol]) { tVal[dragCol] = nv; Sfx.play(cfg, Sfx.TICK); }
-                        invalidate();
-                    }
+                if (expanded) {
+                    touched = true;
+                    tmp.set(rr.left - 10f * d, -6f * d, rr.right + 10f * d, rr.bottom + 10f * d);
+                    if (!tmp.contains(ex, ey)) { touched = false; setExpanded(false); return false; } // tap outside closes
+                    downTarget = 1;
+                    return true;
                 }
+                // closing / just closed: swallow nothing, so a tap can never re-open it by accident
+                if (SystemClock.uptimeMillis() < ignoreTouchUntil || bigWindow) { touched = false; return false; }
+                for (int k = 0; k < pillList.size() && k < 6; k++) if (pr[k].contains(ex, ey)) { downTarget = 100 + k; touched = true; return true; }
+                tmp.set(rr.left - 8f * d, -6f * d, rr.right + 8f * d, idleH() + 8f * d);
+                if (showIdle() && tmp.contains(ex, ey)) { downTarget = 1; touched = true; return true; }
+                touched = false;
+                return false;
+            }
+            case MotionEvent.ACTION_MOVE:
+                return downTarget != 0;
+            case MotionEvent.ACTION_CANCEL:
+                touched = false;
                 return true;
             case MotionEvent.ACTION_UP: {
-                if (dragCol >= 0) { dragCol = -1; schedClose(); return true; }
-                float dx = e.getX() - downX, dy = e.getY() - downY;
+                if (downTarget == 0) return false;
+                float dx = ex - downX, dy = ey - downY;
                 if (!expanded) {
-                    if (!showIdle()) return true;
+                    if (downTarget >= 100) {
+                        int k = downTarget - 100;
+                        if (k < pillList.size()) {
+                            if (dy < -26 * d) dismissPill(pillList.get(k)); else openPill(pillList.get(k));
+                        }
+                        return true;
+                    }
                     if (playing && pages.contains(P_MUSIC)) goPage(P_MUSIC, 1);
                     else goPage(pages.get(Math.min(page, pages.size() - 1)), 1);
                     setExpanded(true);
@@ -286,18 +359,20 @@ final class IslandView extends View {
                     int n = pages.size();
                     int base = pages.indexOf(curPage) >= 0 ? pages.indexOf(curPage) : page;
                     int ni = (base + (dx < 0 ? 1 : n - 1)) % n;
+                    openCol = -1;
                     goPage(pages.get(ni), dx < 0 ? 1 : -1);
                     Sfx.play(cfg, Sfx.PAGE);
                     kick();
                     schedClose();
                 } else if (dy < -38 * d) {
                     touched = false;
+                    openCol = -1;
                     setExpanded(false);
                 } else {
                     int hit = -1;
-                    for (int i = 0; i < nBtn; i++) if (btn[i].contains(e.getX(), e.getY())) hit = btnId[i];
+                    for (int k = 0; k < nBtn; k++) if (btn[k].contains(ex, ey)) hit = btnId[k];
                     if (hit >= 0) { act(hit); schedClose(); }
-                    else { touched = false; setExpanded(false); }
+                    else { touched = false; openCol = -1; setExpanded(false); }
                 }
                 return true;
             }
@@ -306,13 +381,48 @@ final class IslandView extends View {
         }
     }
 
+    private void dismissPill(Pill q) {
+        if (q.type == T_NOTIF) {
+            for (int k = nq.size() - 1; k >= 0; k--) if (nq.get(k)[0].equals(q.key)) { nqIcon.remove(q.key); nq.remove(k); }
+        } else snooze.put(q.key, SystemClock.uptimeMillis() + 60000);
+        Sfx.play(cfg, Sfx.TICK);
+        updatePills();
+        invalidate();
+    }
+
+    private void openPill(Pill q) {
+        int pg;
+        switch (q.type) {
+            case T_MUSIC: pg = P_MUSIC; break;
+            case T_TIMER: pg = P_TIMER; break;
+            case T_TORCH: pg = P_TORCH; break;
+            case T_LIVE: pg = P_LIVE + q.idx; break;
+            default:
+                nTitle = q.title; nText = q.text;
+                for (int k = nq.size() - 1; k >= 0; k--) if (nq.get(k)[0].equals(q.key)) { nqIcon.remove(q.key); nq.remove(k); }
+                pg = P_NOTIF;
+        }
+        goPage(pg, 1);
+        setExpanded(true);
+        schedClose();
+        updatePills();
+    }
+
     private void schedClose() {
         ui.removeCallbacks(autoCollapse);
         ui.postDelayed(autoCollapse, 20000);
     }
 
     private void act(int id) {
+        if (id >= A_CHIP && id < A_CHIP + 10) {
+            if (openCol >= 0) { tVal[openCol] = VALS[openCol][id - A_CHIP]; Sfx.play(cfg, Sfx.TICK); }
+            openCol = -1;
+            invalidate();
+            return;
+        }
+        if (id >= A_COL && id < A_COL + 4) { openCol = openCol == id - A_COL ? -1 : id - A_COL; Sfx.play(cfg, Sfx.TICK); invalidate(); return; }
         switch (id) {
+            case A_BACK: openCol = -1; break;
             case A_PREV: svc.music(-1); Sfx.play(cfg, Sfx.TICK); break;
             case A_PLAY: svc.music(0); Sfx.play(cfg, Sfx.TICK); break;
             case A_NEXT: svc.music(1); Sfx.play(cfg, Sfx.TICK); break;
@@ -331,50 +441,277 @@ final class IslandView extends View {
     // --------------------------------------------------------------------- draw
 
     @Override protected void onDraw(Canvas c) {
+        float z = zs();
+        c.save();
+        c.scale(z, z, getWidth() / 2f, 0f);
+        drawIsland(c);
+        if (!expanded && bodyA < 0.05f && !pillList.isEmpty()) drawPills(c);
+        c.restore();
+    }
+
+    /** Liquid-glass plate: tinted body, travelling sheen, bright inner rim. g = how "open" it is (0 = idle black pill). */
+    private void plate(Canvas c, RectF b, float r, float g, float clearK) {
+        int baseA = cfg.glass ? (int) (255 - 190f * (cfg.glassClear / 100f) * g * clearK) : 255;
+        fill.setShader(null);
+        fill.setColor(0xFF000000);
+        fill.setAlpha(Math.max(40, baseA));
+        c.drawRoundRect(b, r, r, fill);
+        if (!cfg.glass || g <= 0.02f) return;
+        float s = Math.min(1f, g * 1.5f);
+        c.save();
+        path.reset();
+        path.addRoundRect(b, r, r, Path.Direction.CW);
+        c.clipPath(path);
+        fill.setShader(new LinearGradient(0, b.top, 0, b.bottom, new int[]{0x4CFFFFFF, 0x0EFFFFFF, 0x227B5CFF, 0x402AD4FF},
+                new float[]{0f, 0.42f, 0.8f, 1f}, Shader.TileMode.CLAMP));
+        fill.setAlpha((int) (255 * s));
+        c.drawRoundRect(b, r, r, fill);
+        float ph = (SystemClock.uptimeMillis() % 4800) / 4800f;
+        float sx = b.left + b.width() * (0.12f + 0.76f * (0.5f + 0.5f * (float) Math.sin(ph * Math.PI * 2)));
+        fill.setShader(new RadialGradient(sx, b.top + b.height() * 0.08f, Math.max(40f * d, Math.max(b.width(), b.height()) * 0.5f),
+                new int[]{0x46FFFFFF, 0x00FFFFFF}, null, Shader.TileMode.CLAMP));
+        fill.setAlpha((int) (255 * s));
+        c.drawRect(b, fill);
+        fill.setShader(null);
+        edge.setStrokeWidth(2.4f * d);
+        edge.setShader(new LinearGradient(b.left, b.top, b.right, b.bottom, new int[]{0xB8FFFFFF, 0x10FFFFFF, 0x00FFFFFF, 0x66FFFFFF},
+                new float[]{0f, 0.35f, 0.65f, 1f}, Shader.TileMode.CLAMP));
+        edge.setAlpha((int) (255 * s));
+        c.drawRoundRect(b, r, r, edge);
+        edge.setShader(null);
+        c.restore();
+    }
+
+    private void outline(Canvas c, RectF b, float r, float g) {
+        edge.setShader(null);
+        if (cfg.betterOutline) {
+            // BETTER OUTLINE: soft thick ring + crisp inner line + outer glint (like the iPhone lock pill)
+            float w = (cfg.outlineThick / 2f + 1.2f) * d;
+            edge.setStrokeWidth(w);
+            edge.setColor(cfg.outlineColor);
+            edge.setAlpha(105);
+            tmp.set(b.left + w / 2f, b.top + w / 2f, b.right - w / 2f, b.bottom - w / 2f);
+            float r1 = Math.max(0f, r - w / 2f);
+            c.drawRoundRect(tmp, r1, r1, edge);
+            edge.setStrokeWidth(1.1f * d);
+            edge.setColor(cfg.outlineColor);
+            edge.setAlpha(255);
+            float in = w + 0.6f * d;
+            tmp.set(b.left + in, b.top + in, b.right - in, b.bottom - in);
+            if (tmp.width() > 4f && tmp.height() > 4f) { float r2 = Math.max(0f, r - in); c.drawRoundRect(tmp, r2, r2, edge); }
+            edge.setStrokeWidth(0.8f * d);
+            edge.setColor(0x66FFFFFF);
+            tmp.set(b.left + 0.4f * d, b.top + 0.4f * d, b.right - 0.4f * d, b.bottom - 0.4f * d);
+            c.drawRoundRect(tmp, r, r, edge);
+        } else if (cfg.outlineOn) {
+            float w = cfg.outlineThick / 2f * d;
+            edge.setStrokeWidth(w);
+            edge.setColor(cfg.outlineColor);
+            tmp.set(b.left + w / 2f, b.top + w / 2f, b.right - w / 2f, b.bottom - w / 2f);
+            c.drawRoundRect(tmp, r, r, edge);
+        } else if (cfg.glass && g > 0.02f) {
+            edge.setStrokeWidth(1.1f * d);
+            edge.setShader(new LinearGradient(b.left, b.top, b.right, b.bottom,
+                    new int[]{0x80FFFFFF, 0x14FFFFFF, 0x40FFFFFF}, null, Shader.TileMode.CLAMP));
+            c.drawRoundRect(b, r, r, edge);
+            edge.setShader(null);
+        }
+    }
+
+    private void drawIsland(Canvas c) {
         if (!showIdle() && curH <= idleH() + 1) return;
         float cx = getWidth() / 2f;
         float g = Math.max(0f, Math.min(1f, (curH - idleH()) / Math.max(1f, maxH() * 0.6f)));
         rr.set(cx - curW / 2f, 0f, cx + curW / 2f, curH);
         float r = Math.min(curH / 2f, 30f * d);
+        plate(c, rr, r, g, 1f);
+        outline(c, rr, r, g);
 
-        // body: solid black while small (hides the camera), liquid glass when open
-        int baseA = cfg.glass ? (int) (255 - 95 * g) : 255;
-        fill.setShader(null);
-        fill.setColor(0xFF000000);
-        fill.setAlpha(baseA);
-        c.drawRoundRect(rr, r, r, fill);
-        if (cfg.glass && g > 0.02f) {
-            fill.setShader(new LinearGradient(0, rr.top, 0, rr.bottom,
-                    new int[]{0x40FFFFFF, 0x10FFFFFF, 0x1A7B5CFF}, null, Shader.TileMode.CLAMP));
-            fill.setAlpha((int) (255 * Math.min(1f, g * 1.5f)));
-            c.drawRoundRect(rr, r, r, fill);
-            fill.setShader(null);
-            // specular highlight along the top edge
-            edge.setStrokeWidth(1.4f * d);
-            edge.setShader(new LinearGradient(rr.left, 0, rr.right, 0,
-                    new int[]{0x00FFFFFF, 0xB0FFFFFF, 0x00FFFFFF}, new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
-            tmp.set(rr.left + r * 0.6f, rr.top + 1.5f * d, rr.right - r * 0.6f, rr.top + 1.5f * d + 2 * d);
-            c.drawLine(tmp.left, tmp.top, tmp.right, tmp.top, edge);
-            edge.setShader(null);
-        }
-        if (cfg.outlineOn) {
-            float w = cfg.outlineThick / 2f * d;
-            edge.setStrokeWidth(w);
-            edge.setShader(null);
-            edge.setColor(cfg.outlineColor);
-            tmp.set(rr.left + w / 2f, rr.top + w / 2f, rr.right - w / 2f, rr.bottom - w / 2f);
-            c.drawRoundRect(tmp, r, r, edge);
-        } else if (cfg.glass && g > 0.02f) {
-            edge.setStrokeWidth(1.1f * d);
-            edge.setShader(new LinearGradient(rr.left, rr.top, rr.right, rr.bottom,
-                    new int[]{0x80FFFFFF, 0x14FFFFFF, 0x40FFFFFF}, null, Shader.TileMode.CLAMP));
-            c.drawRoundRect(rr, r, r, edge);
-            edge.setShader(null);
-        }
+        float grow = Math.max(0f, Math.min(1f, (curH - idleH()) / Math.max(1f, pageH(curPage) - idleH())));
+        float ba = Math.min(bodyA, grow > 0.5f ? Math.min(1f, (grow - 0.5f) / 0.5f) : 0f);
+        if (ba > 0.01f) drawBody(c, ba);
+        else if (!expanded && bodyA < 0.05f) drawCompact(c);
+    }
 
-        float grow = expanded ? Math.max(0f, Math.min(1f, (curH - idleH()) / Math.max(1f, pageH(curPage) - idleH()))) : 0f;
-        if (expanded && grow > 0.5f) drawBody(c, Math.min(1f, (grow - 0.5f) / 0.5f));
-        else if (!expanded) drawCompact(c);
+    // ---- V5 pill style: icon + title + lines, stackable
+    private boolean pvisible(String key, boolean active, long now) {
+        if (!active) { activeSet.remove(key); return false; }
+        Long sn = snooze.get(key);
+        if (sn != null && now < sn) return false;
+        if (cfg.pillsKeep) { activeSet.add(key); return true; }
+        if (activeSet.add(key)) until.put(key, now + 5000);
+        Long u = until.get(key);
+        return u != null && now < u;
+    }
+
+    private Pill mk(int type, String key, int idx, float h, long now) {
+        Pill q = new Pill();
+        q.type = type; q.key = key; q.idx = idx; q.h = h;
+        Long b = born.get(key);
+        if (b == null) { b = now; born.put(key, b); }
+        q.born = b;
+        return q;
+    }
+
+    void updatePills() {
+        long ms = SystemClock.uptimeMillis();
+        ArrayList<Pill> nl = new ArrayList<>();
+        if (cfg.pills && !hidden) {
+            for (int k = nq.size() - 1; k >= 0; k--) if (Long.parseLong(nq.get(k)[3]) < ms) { nqIcon.remove(nq.get(k)[0]); nq.remove(k); }
+            for (int k = 0; k < nq.size(); k++) {
+                String[] n = nq.get(k);
+                Pill q = mk(T_NOTIF, n[0], k, 58f, ms);
+                q.icon = nqIcon.get(n[0]); q.title = n[1]; q.text = n[2];
+                nl.add(q);
+            }
+            if (pvisible("music", playing && has(AnimConfig.F_MUSIC) && !title.isEmpty(), ms)) {
+                Pill q = mk(T_MUSIC, "music", 0, 92f, ms);
+                q.icon = art; q.title = title;
+                nl.add(q);
+            }
+            if (pvisible("timer", svc.timerLeft() > 0 && has(AnimConfig.F_TIMER), ms)) nl.add(mk(T_TIMER, "timer", 0, 52f, ms));
+            if (pvisible("torch", svc.torchOn && has(AnimConfig.F_TORCH), ms)) nl.add(mk(T_TORCH, "torch", 0, 52f, ms));
+            if (cfg.autoLive) for (int k = 0; k < svc.liveCount(); k++) {
+                HyperService.Live l = svc.live(k);
+                if (l == null || !pvisible("live:" + l.key, true, ms)) continue;
+                Pill q = mk(T_LIVE, "live:" + l.key, k, l.progress >= 0f ? 66f : 58f, ms);
+                q.icon = l.icon; q.title = l.title; q.text = l.text;
+                nl.add(q);
+            }
+        }
+        while (nl.size() > 4) nl.remove(nl.size() - 1);
+        HashSet<String> keys = new HashSet<>();
+        int sig = nl.size();
+        for (Pill q : nl) { keys.add(q.key); sig = sig * 31 + q.key.hashCode(); }
+        born.keySet().retainAll(keys);
+        pillList.clear();
+        pillList.addAll(nl);
+        if (sig != lastStackKey) {
+            lastStackKey = sig;
+            if (!bigWindow) svc.setIslandWindow(windowW(), windowH());
+            kick();
+        }
+    }
+
+    private void iconBox(Canvas c, Bitmap b, int vec, int vecRgb, float l, float t, float sz, float rad, float a) {
+        tmp.set(l, t, l + sz, t + sz);
+        if (b != null) {
+            c.save();
+            path.reset();
+            path.addRoundRect(tmp, rad, rad, Path.Direction.CW);
+            c.clipPath(path);
+            srcR.set(0, 0, b.getWidth(), b.getHeight());
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFFFFFFFF);
+            p.setAlpha((int) (255 * a));
+            c.drawBitmap(b, srcR, tmp, p);
+            c.restore();
+        } else {
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0x33FFFFFF);
+            c.drawRoundRect(tmp, rad, rad, p);
+            Icons.draw(c, vec, tmp.centerX(), tmp.centerY(), sz * 0.3f, alphaOf(vecRgb, a), p);
+        }
+    }
+
+    private void drawPills(Canvas c) {
+        float cx = getWidth() / 2f;
+        float pw = Math.min(expW(), getResources().getDisplayMetrics().widthPixels - 16f * d) * 0.94f;
+        float y = idleH() + 8f * d;
+        long nowT = SystemClock.uptimeMillis();
+        for (int k = 0; k < pillList.size() && k < 6; k++) {
+            Pill q = pillList.get(k);
+            float t = Math.min(1f, (nowT - q.born) / 380f);
+            float e = 1f - (float) Math.pow(1f - t, 3);
+            float pop = t < 1f ? 1f + 0.05f * (float) Math.sin(t * Math.PI) : 1f; // liquid pop
+            float w = pw * (1f - 0.025f * k), h = q.h * d;
+            float yy = y - (1f - e) * 18f * d;
+            pr[k].set(cx - w / 2f, y, cx + w / 2f, y + h);
+            c.save();
+            float sc = (0.86f + 0.14f * e) * pop;
+            c.scale(sc, sc, cx, yy);
+            c.saveLayerAlpha(cx - w / 2f - 6f * d, yy - 6f * d, cx + w / 2f + 6f * d, yy + h + 6f * d, (int) (255 * e));
+            pb.set(cx - w / 2f, yy, cx + w / 2f, yy + h);
+            float r = Math.min(h / 2f, 26f * d);
+            plate(c, pb, r, 1f, 0.55f);
+            outline(c, pb, r, 1f);
+            float l = pb.left + 12f * d;
+            float tx;
+            switch (q.type) {
+                case T_MUSIC: {
+                    float sz = 58f * d;
+                    iconBox(c, q.icon, Icons.NOTE, 0xFFFFFF, l, pb.centerY() - sz / 2f, sz, 13f * d, 1f);
+                    tx = l + sz + 12f * d;
+                    float mw = pb.right - tx - 40f * d;
+                    txt(c, fit(q.title, mw, 14f, true), tx, pb.top + 23f * d, 14f, 0xFFFFFF, 1f, true, Paint.Align.LEFT);
+                    String l1, l2, l3; boolean cur2 = true;
+                    if (lyr != null && lyr.t.length > 0 && cfg.lyrics) {
+                        int ix = Math.max(0, lyrIndex());
+                        l1 = ix - 1 >= 0 ? lineOf(ix - 1) : "";
+                        l2 = lineOf(ix);
+                        l3 = ix + 1 < lyr.l.length ? lineOf(ix + 1) : "";
+                    } else {
+                        l1 = artist.isEmpty() ? "Unknown" : artist; l2 = app; l3 = lyrState == 1 && cfg.lyrics ? "Loading lyrics..." : ""; cur2 = false;
+                    }
+                    txt(c, fit(l1, mw, 11.5f, false), tx, pb.top + 42f * d, 11.5f, 0x9AA5B8, 1f, false, Paint.Align.LEFT);
+                    txt(c, fit(l2, mw, 12.5f, cur2), tx, pb.top + 59f * d, 12.5f, cur2 ? 0xFFFFFF : 0x9AA5B8, 1f, cur2, Paint.Align.LEFT);
+                    txt(c, fit(l3, mw, 11.5f, false), tx, pb.top + 76f * d, 11.5f, 0x9AA5B8, 1f, false, Paint.Align.LEFT);
+                    float ph = (nowT % 900) / 900f;
+                    p.setStyle(Paint.Style.FILL);
+                    p.setColor(0xFF34D399);
+                    for (int b = 0; b < 4; b++) {
+                        float bh = (4f + 9f * Math.abs((float) Math.sin((ph + b * 0.22f) * Math.PI * 2))) * d;
+                        float bx = pb.right - 30f * d + b * 5f * d;
+                        c.drawRoundRect(bx, pb.top + 18f * d - bh / 2f, bx + 3f * d, pb.top + 18f * d + bh / 2f, 2f * d, 2f * d, p);
+                    }
+                    break;
+                }
+                case T_TIMER: {
+                    float sz = 34f * d;
+                    iconBox(c, null, Icons.TIMER, 0xFFC857, l, pb.centerY() - sz / 2f, sz, 17f * d, 1f);
+                    tx = l + sz + 12f * d;
+                    txt(c, "Timer", tx, pb.top + 21f * d, 11f, 0x9AA5B8, 1f, true, Paint.Align.LEFT);
+                    txt(c, fmtFull(svc.timerLeft()), tx, pb.top + 42f * d, 19f, 0xFFC857, 1f, true, Paint.Align.LEFT);
+                    break;
+                }
+                case T_TORCH: {
+                    float sz = 34f * d;
+                    iconBox(c, null, Icons.TORCH, 0xFFE066, l, pb.centerY() - sz / 2f, sz, 17f * d, 1f);
+                    tx = l + sz + 12f * d;
+                    txt(c, "Flashlight", tx, pb.top + 22f * d, 14f, 0xFFFFFF, 1f, true, Paint.Align.LEFT);
+                    txt(c, "On \u2022 tap to open", tx, pb.top + 40f * d, 11.5f, 0xFFE066, 1f, false, Paint.Align.LEFT);
+                    break;
+                }
+                default: {
+                    float sz = 36f * d;
+                    int vec = q.type == T_LIVE ? (svc.live(q.idx) == null ? Icons.BELL : liveIcon(svc.live(q.idx).kind)) : Icons.BELL;
+                    iconBox(c, q.icon, vec, 0x2AD4FF, l, pb.top + 11f * d, sz, 10f * d, 1f);
+                    tx = l + sz + 12f * d;
+                    float mw = pb.right - tx - 14f * d;
+                    txt(c, fit(q.title, mw, 13.5f, true), tx, pb.top + 24f * d, 13.5f, 0xFFFFFF, 1f, true, Paint.Align.LEFT);
+                    txt(c, fit(q.text, mw, 11.5f, false), tx, pb.top + 42f * d, 11.5f, 0x9AA5B8, 1f, false, Paint.Align.LEFT);
+                    HyperService.Live lv = q.type == T_LIVE ? svc.live(q.idx) : null;
+                    if (lv != null && lv.progress >= 0f) {
+                        p.setStyle(Paint.Style.FILL);
+                        p.setColor(0x33FFFFFF);
+                        tmp.set(tx, pb.top + 52f * d, pb.right - 14f * d, pb.top + 55f * d);
+                        c.drawRoundRect(tmp, 2f * d, 2f * d, p);
+                        p.setColor(0xFF2AD4FF);
+                        tmp.right = tx + (pb.right - 14f * d - tx) * Math.min(1f, lv.progress);
+                        c.drawRoundRect(tmp, 2f * d, 2f * d, p);
+                    }
+                }
+            }
+            c.restore();
+            c.restore();
+            y += q.h * d + 7f * d;
+        }
+        postInvalidateDelayed(110);
+    }
+
+    private String lineOf(int i) {
+        if (lyr == null || i < 0 || i >= lyr.l.length) return "";
+        return lyr.l[i].isEmpty() ? "\u266A" : lyr.l[i];
     }
 
     private void drawCompact(Canvas c) {
@@ -435,6 +772,7 @@ final class IslandView extends View {
 
     private void drawBody(Canvas c, float a) {
         nBtn = 0;
+        for (RectF b0 : btn) b0.setEmpty();
         // header band (left + right of the camera)
         float sideW = (rr.width() - idleW()) / 2f - 22f * d;
         float hy = idleH() / 2f + 4f * d;
@@ -460,7 +798,7 @@ final class IslandView extends View {
             drawPage(c, curPage, a);
         }
         // page dots
-        if (curPage != P_NOTIF && pages.size() > 1) {
+        if (curPage != P_NOTIF && pages.indexOf(curPage) >= 0 && pages.size() > 1) {
             for (int i = 0; i < pages.size(); i++) {
                 p.setColor(i == page ? 0xFFFFFFFF : 0x66FFFFFF);
                 p.setAlpha((int) ((i == page ? 255 : 110) * a));
@@ -479,7 +817,7 @@ final class IslandView extends View {
             case P_TIMER: return Icons.TIMER;
             case P_CLOCK: return Icons.CLOCK;
             case P_TORCH: return Icons.TORCH;
-            case P_LOCK: return Icons.FACE;
+            case P_LOCK: return lockMethod == 2 ? Icons.FINGER : Icons.FACE;
             case P_BATT: return Icons.BATT;
             case P_NOTIF: return Icons.BELL;
             default:
@@ -505,7 +843,7 @@ final class IslandView extends View {
             case P_TIMER: return "Timer";
             case P_CLOCK: return "Clock";
             case P_TORCH: return "Flashlight";
-            case P_LOCK: return "Face Unlock";
+            case P_LOCK: return lockMethod == 2 ? "Fingerprint" : "Face Unlock";
             case P_BATT: return "Battery";
             case P_NOTIF: return "Notification";
             default: HyperService.Live l = svc.live(pg - P_LIVE); return l == null ? "Live" : l.app;
@@ -597,7 +935,7 @@ final class IslandView extends View {
         transport(c, 2, A_NEXT, cx + 36f * d, by, a);
     }
 
-    // ---- timer: drag columns to add, 0:0:0:0
+    // ---- timer: tap a number -> drop-down list of values (no dragging)
     private void pageTimer(Canvas c, float a, float cx, float y0) {
         long left = svc.timerLeft();
         if (left > 0) {
@@ -605,21 +943,47 @@ final class IslandView extends View {
             button(c, 0, A_CANCEL, cx, y0 + 92f * d, 96f * d, 28f * d, "Cancel", a);
             return;
         }
-        txt(c, "Drag to add timer", cx, y0 + 15f * d, 11f, 0x9AA5B8, a, false, Paint.Align.CENTER);
+        if (openCol >= 0) {
+            String[] nm = {"days", "hours", "minutes", "seconds"};
+            txt(c, "Choose " + nm[openCol], cx, y0 + 17f * d, 12f, 0x9AA5B8, a, true, Paint.Align.CENTER);
+            float cw = 44f * d, gap = 6f * d, x0 = cx - (5 * cw + 4 * gap) / 2f;
+            for (int k = 0; k < 10; k++) {
+                float bx = x0 + (k % 5) * (cw + gap) + cw / 2f, by = y0 + 42f * d + (k / 5) * 30f * d;
+                chip(c, 1 + k, A_CHIP + k, bx, by, cw, 24f * d, String.valueOf(VALS[openCol][k]), VALS[openCol][k] == tVal[openCol], a);
+            }
+            button(c, 11, A_BACK, cx, y0 + 100f * d, 84f * d, 22f * d, "Back", a);
+            return;
+        }
+        txt(c, "Tap a number to choose", cx, y0 + 15f * d, 11f, 0x9AA5B8, a, false, Paint.Align.CENTER);
         float cw = 62f * d, x0 = cx - cw * 2f;
         for (int i = 0; i < 4; i++) {
             float mx = x0 + cw * (i + 0.5f);
-            col[i].set(mx - cw / 2f, y0 + 20f * d, mx + cw / 2f, y0 + 78f * d);
-            if (dragCol == i) {
-                p.setColor(0x22FFFFFF); p.setAlpha((int) (50 * a));
-                c.drawRoundRect(col[i], 10f * d, 10f * d, p);
-            }
-            txt(c, String.valueOf(tVal[i]), mx, y0 + 56f * d, 30f, tVal[i] > 0 ? 0xFFFFFF : 0x6B7385, a, true, Paint.Align.CENTER);
-            txt(c, TLAB[i], mx, y0 + 72f * d, 10f, 0x9AA5B8, a, false, Paint.Align.CENTER);
-            if (i < 3) txt(c, ":", mx + cw / 2f, y0 + 53f * d, 26f, 0x6B7385, a, true, Paint.Align.CENTER);
+            col[i].set(mx - cw / 2f, y0 + 20f * d, mx + cw / 2f, y0 + 84f * d);
+            if (reg) { btn[i].set(col[i]); btnId[i] = A_COL + i; nBtn = Math.max(nBtn, i + 1); }
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFFFFFFFF);
+            p.setAlpha((int) (26 * a));
+            tmp.set(col[i].left + 3f * d, col[i].top, col[i].right - 3f * d, col[i].bottom);
+            c.drawRoundRect(tmp, 12f * d, 12f * d, p);
+            txt(c, String.valueOf(tVal[i]), mx, y0 + 55f * d, 28f, tVal[i] > 0 ? 0xFFFFFF : 0x6B7385, a, true, Paint.Align.CENTER);
+            txt(c, TLAB[i], mx, y0 + 70f * d, 10f, 0x9AA5B8, a, false, Paint.Align.CENTER);
+            path.reset();
+            path.moveTo(mx - 3.5f * d, y0 + 76f * d); path.lineTo(mx + 3.5f * d, y0 + 76f * d); path.lineTo(mx, y0 + 80f * d); path.close();
+            p.setColor(0xFF9AA5B8); p.setAlpha((int) (200 * a));
+            c.drawPath(path, p);
         }
         if (tVal[0] + tVal[1] + tVal[2] + tVal[3] > 0)
-            button(c, 0, A_START, cx, y0 + 98f * d, 96f * d, 26f * d, "Start", a);
+            button(c, 11, A_START, cx, y0 + 101f * d, 96f * d, 24f * d, "Start", a);
+    }
+
+    private void chip(Canvas c, int slot, int id, float x, float y, float w, float h, String text, boolean sel, float a) {
+        tmp.set(x - w / 2f, y - h / 2f, x + w / 2f, y + h / 2f);
+        if (reg) { btn[slot].set(tmp); btnId[slot] = id; nBtn = Math.max(nBtn, slot + 1); }
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(sel ? 0xFFB44BFF : 0xFFFFFFFF);
+        p.setAlpha((int) ((sel ? 210 : 40) * a));
+        c.drawRoundRect(tmp, h / 2f, h / 2f, p);
+        txt(c, text, x, y + 4.5f * d, 12.5f, 0xFFFFFF, a, true, Paint.Align.CENTER);
     }
 
     // ---- clock: Time / Date M/D/Y / Event, with a ringing bell when an alarm is set
@@ -710,64 +1074,82 @@ final class IslandView extends View {
         txt(c, svc.torchOn ? "Tap to turn off" : "Tap to turn on", cx, y0 + 102f * d, 12.5f, svc.torchOn ? 0xFFE066 : 0x9AA5B8, a, true, Paint.Align.CENTER);
     }
 
-    // ---- face unlock: Face / Unlocked-Locked / Check-X
+    // ---- lock screen: Face or Fingerprint scan -> Locked (scanning) / Unlocked / Failed
     private void pageLock(Canvas c, float a, float cx, float y0) {
-        boolean locked = svc.locked();
-        float el = (SystemClock.uptimeMillis() - pageStart) / 1000f;
-        int tone = locked ? 0xFF6B6B : 0x34D399;
-        float fy = y0 + 30f * d, s = 22f * d;
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeCap(Paint.Cap.ROUND);
-        p.setStrokeWidth(3f * d);
-        p.setColor(0xFF000000 | (locked ? 0xFFFFFF : tone));
-        p.setAlpha((int) (255 * a));
-        float k = 9f * d;
-        // corner brackets
-        for (int sx = -1; sx <= 1; sx += 2) for (int sy = -1; sy <= 1; sy += 2) {
-            float px = cx + sx * s, py = fy + sy * s;
+        float el = (SystemClock.uptimeMillis() - lockAt) / 1000f;
+        int st = lockState;
+        int tone = st == 1 ? 0x34D399 : st == 2 ? 0xFF6B6B : 0x3D8BFF;
+        boolean finger = lockMethod == 2;
+        float gy = y0 + 32f * d;
+        float shake = st == 2 ? (float) Math.sin(el * 38f) * 7f * d * Math.max(0f, 1f - el * 1.6f) : 0f;
+        c.save();
+        c.translate(shake, 0f);
+        if (finger) {
+            if (st == 0) for (int k = 0; k < 3; k++) {
+                float ph = (el * 0.9f + k / 3f) % 1f;
+                p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.6f * d);
+                p.setColor(0xFF3D8BFF); p.setAlpha((int) (150 * (1f - ph) * a));
+                c.drawCircle(cx, gy, (15f + 22f * ph) * d, p);
+            }
+            Icons.draw(c, Icons.FINGER, cx, gy, 19f * d, alphaOf(st == 0 ? 0xFFFFFF : tone, a), p);
+            if (st == 0) {
+                float sy = gy - 19f * d + 38f * d * (0.5f + 0.5f * (float) Math.sin(el * 4.5f));
+                p.setStyle(Paint.Style.FILL); p.setColor(0xFF3D8BFF); p.setAlpha((int) (210 * a));
+                c.drawRoundRect(cx - 20f * d, sy - d, cx + 20f * d, sy + d, d, d, p);
+            }
+        } else {
+            float s = 22f * d, k = 9f * d;
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeWidth((3f + (st == 0 ? 0.6f * (float) Math.sin(el * 6f) : 0f)) * d);
+            p.setColor(0xFF000000 | (st == 0 ? 0xFFFFFF : tone));
+            p.setAlpha((int) (255 * a));
+            for (int sx = -1; sx <= 1; sx += 2) for (int sy = -1; sy <= 1; sy += 2) {
+                float px = cx + sx * s, py = gy + sy * s;
+                path.reset();
+                path.moveTo(px - sx * k, py); path.lineTo(px, py); path.lineTo(px, py - sy * k);
+                c.drawPath(path, p);
+            }
+            p.setStrokeWidth(2.6f * d);
+            c.drawLine(cx - 8f * d, gy - 8f * d, cx - 8f * d, gy - 3f * d, p);
+            c.drawLine(cx + 8f * d, gy - 8f * d, cx + 8f * d, gy - 3f * d, p);
             path.reset();
-            path.moveTo(px - sx * k, py);
-            path.lineTo(px, py);
-            path.lineTo(px, py - sy * k);
+            path.moveTo(cx, gy - 6f * d); path.lineTo(cx - 2f * d, gy + 3f * d); path.lineTo(cx + 1f * d, gy + 3f * d);
             c.drawPath(path, p);
+            tmp.set(cx - 8f * d, gy + 2f * d, cx + 8f * d, gy + 13f * d);
+            if (st == 2) { // sad mouth when it failed
+                tmp.set(cx - 8f * d, gy + 8f * d, cx + 8f * d, gy + 19f * d);
+                c.drawArc(tmp, 200, 140, false, p);
+            } else c.drawArc(tmp, 20, 140, false, p);
+            if (st == 0) {
+                float sy = gy - s + (s * 2f) * (0.5f + 0.5f * (float) Math.sin(el * 5f));
+                p.setStyle(Paint.Style.FILL); p.setColor(0xFF3D8BFF); p.setAlpha((int) (210 * a));
+                c.drawRoundRect(cx - s, sy - d, cx + s, sy + d, d, d, p);
+            }
         }
-        // eyes, nose, smile
-        p.setStrokeWidth(2.6f * d);
-        c.drawLine(cx - 8f * d, fy - 8f * d, cx - 8f * d, fy - 3f * d, p);
-        c.drawLine(cx + 8f * d, fy - 8f * d, cx + 8f * d, fy - 3f * d, p);
-        path.reset();
-        path.moveTo(cx, fy - 6f * d); path.lineTo(cx - 2f * d, fy + 3f * d); path.lineTo(cx + 1f * d, fy + 3f * d);
-        c.drawPath(path, p);
-        tmp.set(cx - 8f * d, fy + 2f * d, cx + 8f * d, fy + 13f * d);
-        c.drawArc(tmp, 20, 140, false, p);
+        c.restore();
         p.setStyle(Paint.Style.FILL);
-        if (locked) { // scanning line
-            float sy = fy - s + (s * 2f) * (0.5f + 0.5f * (float) Math.sin(el * 5f));
-            p.setColor(0xFF3D8BFF); p.setAlpha((int) (200 * a));
-            c.drawRoundRect(cx - s, sy - d, cx + s, sy + d, d, d, p);
-            postInvalidateDelayed(16);
-        }
-        txt(c, locked ? "Locked" : "Unlocked", cx, y0 + 76f * d, 16f, tone, a, true, Paint.Align.CENTER);
-        // check / ex with pop-in
+        String what = finger ? "Fingerprint" : "Face";
+        String msg = st == 1 ? "Unlocked" : st == 2 ? what + " not recognized" : "Locked";
+        txt(c, msg, cx, y0 + 78f * d, st == 2 ? 14.5f : 16f, tone, a, true, Paint.Align.CENTER);
+        // badge: lock while scanning, check when unlocked, cross when failed
         float pop = Math.min(1f, el / 0.35f);
         float sc = Math.max(0.01f, pop < 1f ? pop * 1.15f : 1f);
-        float iy = y0 + 98f * d, ir = 11f * d * sc;
+        float iy = y0 + 100f * d, ir = 11f * d * sc;
         p.setColor(0xFF000000 | tone); p.setAlpha((int) (255 * a));
         c.drawCircle(cx, iy, ir, p);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(2.6f * d);
-        p.setColor(0xFF000000); p.setAlpha((int) (255 * a));
-        float q = 5f * d * sc;
-        path.reset();
-        if (locked) {
-            path.moveTo(cx - q, iy - q); path.lineTo(cx + q, iy + q);
-            path.moveTo(cx + q, iy - q); path.lineTo(cx - q, iy + q);
-        } else {
-            path.moveTo(cx - q, iy); path.lineTo(cx - q * 0.3f, iy + q * 0.75f); path.lineTo(cx + q, iy - q * 0.7f);
+        if (st == 0) Icons.draw(c, Icons.LOCK, cx, iy, 6f * d * sc, alphaOf(0x000000, a), p);
+        else {
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2.6f * d); p.setStrokeCap(Paint.Cap.ROUND);
+            p.setColor(0xFF000000); p.setAlpha((int) (255 * a));
+            float q = 5f * d * sc;
+            path.reset();
+            if (st == 2) { path.moveTo(cx - q, iy - q); path.lineTo(cx + q, iy + q); path.moveTo(cx + q, iy - q); path.lineTo(cx - q, iy + q); }
+            else { path.moveTo(cx - q, iy); path.lineTo(cx - q * 0.3f, iy + q * 0.75f); path.lineTo(cx + q, iy - q * 0.7f); }
+            c.drawPath(path, p);
+            p.setStyle(Paint.Style.FILL);
         }
-        c.drawPath(path, p);
-        p.setStyle(Paint.Style.FILL);
-        if (pop < 1f) postInvalidateDelayed(16);
+        postInvalidateDelayed(16);
     }
 
     private void button(Canvas c, int slot, int id, float x, float y, float w, float h, String text, float a) {

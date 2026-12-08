@@ -12,7 +12,10 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.PixelFormat;
+import android.graphics.drawable.Drawable;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.media.MediaMetadata;
@@ -31,12 +34,15 @@ import android.text.format.DateFormat;
 import android.view.Gravity;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 
 /** Hosts the Dynamic Island over every app and feeds them music, timer, torch, calendar, alarms and live activities. */
 public class HyperService extends AccessibilityService {
@@ -45,6 +51,7 @@ public class HyperService extends AccessibilityService {
     static final class Live {
         String key, app = "", kind = "Live", title = "", text = "";
         float progress = -1f;
+        Bitmap icon;
     }
 
     IslandView island;
@@ -67,6 +74,10 @@ public class HyperService extends AccessibilityService {
     private volatile String evTitle = "";
     private volatile long evAt;
     private long announced, lastEvRead;
+    private boolean shadeOn;
+    private long shadeAt, lastFail;
+    private int unlockMethod;                       // 0 unknown, 1 face, 2 fingerprint
+    private final HashMap<String, Bitmap> iconCache = new HashMap<>();
 
     AnimConfig cfg() { return cfg; }
 
@@ -103,6 +114,63 @@ public class HyperService extends AccessibilityService {
     int battery() { return batt; }
     boolean charging() { return charging; }
 
+    // ------------------------------------------------------------ icons / shade
+
+    /** App logo as a small bitmap (cached). */
+    Bitmap appIcon(String pkg) {
+        Bitmap b = iconCache.get(pkg);
+        if (b != null) return b;
+        try {
+            Drawable dr = getPackageManager().getApplicationIcon(pkg);
+            b = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(b);
+            dr.setBounds(0, 0, 96, 96);
+            dr.draw(c);
+            iconCache.put(pkg, b);
+        } catch (Throwable ignored) { }
+        return b;
+    }
+
+    private void setShade(boolean on) {
+        if (on) shadeAt = System.currentTimeMillis();
+        if (on == shadeOn) return;
+        shadeOn = on;
+        if (island != null) island.shade(on);
+    }
+
+    /** True while the active window really is SystemUI (shade / control centre). */
+    private boolean sysuiActive() {
+        try {
+            AccessibilityNodeInfo r = getRootInActiveWindow();
+            if (r == null) return false;
+            CharSequence p = r.getPackageName();
+            return p != null && p.toString().contains("systemui");
+        } catch (Throwable t) { return false; }
+    }
+
+    private void lockAnnounce(AccessibilityEvent e) {
+        if (cfg == null || (cfg.islandFeat & AnimConfig.F_LOCK) == 0) return;
+        String s = "";
+        if (e.getText() != null) for (CharSequence cs : e.getText()) if (cs != null) s += " " + cs;
+        if (e.getContentDescription() != null) s += " " + e.getContentDescription();
+        s = s.toLowerCase(Locale.US);
+        if (s.isEmpty()) return;
+        int m = s.contains("finger") || s.contains("touch") || s.contains("sensor") ? 2
+                : s.contains("face") || s.contains("look") ? 1 : 0;
+        if (m != 0) unlockMethod = m;
+        boolean fail = s.contains("not recognized") || s.contains("try again") || s.contains("couldn't")
+                || s.contains("could not") || s.contains("failed") || s.contains("didn't") || s.contains("unable")
+                || s.contains("doesn't match") || s.contains("not match");
+        long now = System.currentTimeMillis();
+        if (fail && now - lastFail > 1500) {
+            lastFail = now;
+            island.setLock(2, unlockMethod);
+            island.flashPage(IslandView.P_LOCK, 2200);
+            Sfx.play(cfg, Sfx.FAIL);
+            try { Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE); if (v != null) v.vibrate(120); } catch (Throwable ignored) { }
+        }
+    }
+
     // --------------------------------------------------------------- live items
 
     int liveCount() { return live.size(); }
@@ -118,7 +186,7 @@ public class HyperService extends AccessibilityService {
         live.put(l.key, l);
         if (island != null) {
             island.setLive();
-            if (isNew) island.flashPage(IslandView.P_LIVE + liveIndex(l.key), 2600);
+            if (isNew && !cfg.pills) island.flashPage(IslandView.P_LIVE + liveIndex(l.key), 2600);
         }
     }
 
@@ -185,14 +253,21 @@ public class HyperService extends AccessibilityService {
     // --------------------------------------------------------------- lifecycle
 
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {
-        if (island == null || e == null || e.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
+        if (island == null || e == null) return;
+        int type = e.getEventType();
         String pkg = String.valueOf(e.getPackageName());
+        boolean sysui = pkg.contains("systemui");
+        if (type == AccessibilityEvent.TYPE_ANNOUNCEMENT) { if (sysui && locked()) lockAnnounce(e); return; }
+        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
+        if (!sysui) { setShade(false); return; }
+        // V5: only the real shade / control-centre windows count. Volume, toasts, heads-up, keyguard,
+        // dialogs and every other SystemUI window used to wrongly fade the island.
         String cls = String.valueOf(e.getClassName());
-        boolean sysui = pkg.equals("com.android.systemui") || pkg.contains("systemui");
-        boolean shade = sysui && (cls.contains("Shade") || cls.contains("QS") || cls.contains("ControlCenter")
-                || cls.contains("NotificationPanel") || cls.contains("QuickSettings") || cls.contains("Panel"));
-        if (shade) island.shade(true);
-        else if (!sysui || cls.contains("Launcher")) island.shade(false);
+        boolean noise = cls.contains("Volume") || cls.contains("Toast") || cls.contains("Heads") || cls.contains("Dialog")
+                || cls.contains("Keyguard") || cls.contains("Bouncer") || cls.contains("Recents") || cls.contains("Navigation");
+        boolean shade = !noise && (cls.contains("NotificationShade") || cls.contains("QuickSettings") || cls.contains("ControlCenter")
+                || cls.contains("NotificationPanel") || cls.contains("QSPanel") || cls.contains("StatusBarWindow"));
+        if (shade && cfg != null && cfg.shadeFade) setShade(true);
     }
 
     @Override public void onInterrupt() { }
@@ -204,6 +279,7 @@ public class HyperService extends AccessibilityService {
         initTorch();
         IntentFilter f = new IntentFilter();
         f.addAction(Intent.ACTION_SCREEN_ON);
+        f.addAction(Intent.ACTION_SCREEN_OFF);
         f.addAction(Intent.ACTION_USER_PRESENT);
         f.addAction(Intent.ACTION_POWER_CONNECTED);
         f.addAction(Intent.ACTION_POWER_DISCONNECTED);
@@ -230,15 +306,19 @@ public class HyperService extends AccessibilityService {
                 timerEnd = 0;
                 try { Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE); if (v != null) v.vibrate(600); } catch (Throwable ignored) { }
                 if (cfg != null) Sfx.play(cfg, Sfx.DONE);
-                if (island != null) island.notif("Timer", "Time's up");
+                if (island != null) island.notif("Timer", "Time's up", null);
             }
             long now = System.currentTimeMillis();
             if (now - lastEvRead > 30000) { lastEvRead = now; readEvent(); }
             // calendar event starting within 10 minutes pops up by itself
             if (evAt > now && evAt - now < 600000 && announced != evAt && island != null && cfg != null && cfg.autoLive) {
                 announced = evAt;
-                island.notif("Event \u2022 in " + Math.max(1, (evAt - now) / 60000) + " min", evTitle);
+                island.notif("Event \u2022 in " + Math.max(1, (evAt - now) / 60000) + " min", evTitle, null);
                 Sfx.play(cfg, Sfx.OK);
+            }
+            if (shadeOn) {
+                long age = now - shadeAt;
+                if (age > 700 && (!sysuiActive() || (locked() && age > 4000) || age > 60000)) setShade(false);
             }
             if (island != null) island.tick();
             h.postDelayed(this, 1000);
@@ -251,11 +331,19 @@ public class HyperService extends AccessibilityService {
             if (a == null) return;
             if (Intent.ACTION_BATTERY_CHANGED.equals(a)) { readBattery(i); return; }
             if (island == null) return;
+            if (Intent.ACTION_SCREEN_OFF.equals(a)) { setShade(false); return; }
             switch (a) {
                 case Intent.ACTION_SCREEN_ON:
+                    setShade(false);
+                    unlockMethod = 0;
+                    island.setLock(0, 0);
+                    island.applyConfig();
                     if (locked()) island.flashPage(IslandView.P_LOCK, 2200);
                     break;
                 case Intent.ACTION_USER_PRESENT:
+                    setShade(false);
+                    island.setLock(1, unlockMethod);
+                    island.applyConfig();
                     island.flashPage(IslandView.P_LOCK, 1700);
                     Sfx.play(cfg, Sfx.OK);
                     break;
@@ -352,7 +440,7 @@ public class HyperService extends AccessibilityService {
 
     private void pushMusic() {
         if (island == null) return;
-        if (mc == null) { island.setMusic("", "", "", false); island.setLyrics(null, 0); return; }
+        if (mc == null) { island.setMusic("", "", "", false, null); island.setLyrics(null, 0); return; }
         MediaMetadata m = mc.getMetadata();
         String ti = m != null ? m.getString(MediaMetadata.METADATA_KEY_TITLE) : "";
         String ar = m != null ? m.getString(MediaMetadata.METADATA_KEY_ARTIST) : "";
@@ -364,7 +452,15 @@ public class HyperService extends AccessibilityService {
             ap = String.valueOf(pm.getApplicationLabel(pm.getApplicationInfo(mc.getPackageName(), 0)));
         } catch (Throwable ignored) { }
         boolean pl = ps != null && ps.getState() == PlaybackState.STATE_PLAYING;
-        island.setMusic(ti, ar, ap, pl);
+        Bitmap art = null;
+        if (m != null) {
+            art = m.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
+            if (art == null) art = m.getBitmap(MediaMetadata.METADATA_KEY_ART);
+            if (art == null) art = m.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
+            if (art != null && art.getWidth() > 160) art = Bitmap.createScaledBitmap(art, 128, 128 * art.getHeight() / art.getWidth(), true);
+        }
+        if (art == null && mc != null) art = appIcon(mc.getPackageName());
+        island.setMusic(ti, ar, ap, pl, art);
         String key = ti + "|" + ar;
         if (ti != null && !ti.isEmpty() && !key.equals(lyricsKey)) {
             lyricsKey = key;

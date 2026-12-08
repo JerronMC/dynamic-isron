@@ -9,6 +9,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.Gravity;
+import android.net.Uri;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CompoundButton;
@@ -82,13 +83,15 @@ public class MainActivity extends Activity {
             logo.setAlpha(0f); logo.setScaleX(0.6f); logo.setScaleY(0.6f);
             logo.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(700).start();
             box.addView(text("Dynamic IsRon", 30, Color.WHITE, true, Gravity.CENTER));
-            box.addView(text("A real Dynamic Island for your Android.\nMusic with synced lyrics, timer, clock, flashlight, face unlock and live activities.", 15, MUTED, false, Gravity.CENTER), lp(-1, -2, 12, 0));
+            box.addView(text("V5 ULTRA", 12, 0xFFB44BFF, true, Gravity.CENTER), lp(-1, -2, 6, 0));
+            box.addView(text("A real Dynamic Island for your Android.\nLiquid glass, stackable pills, synced lyrics, timer, flashlight, face + fingerprint and live activities.", 15, MUTED, false, Gravity.CENTER), lp(-1, -2, 12, 0));
         } else if (step == 1) {
             box.addView(text("Install & permissions", 26, Color.WHITE, true, Gravity.CENTER));
             box.addView(text("Turn these on so the island can show over every app. Come back here after each one.", 14, MUTED, false, Gravity.CENTER), lp(-1, -2, 8, 14));
             permRow("Island overlay", "Accessibility service (required)", accOn(), "Open", v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
             permRow("Music, lyrics & live activities", "Notification access", notifOn(), "Open", v -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
             permRow("Calendar events", "Optional: shows your next event on the clock", calOn(), "Allow", v -> requestPermissions(new String[]{Manifest.permission.READ_CALENDAR}, 1));
+            deniedHelp();
         } else if (step == 2) {
             box.addView(text("Pick your pages", 26, Color.WHITE, true, Gravity.CENTER));
             pageSwitches();
@@ -134,7 +137,7 @@ public class MainActivity extends Activity {
     private static final int[] PG_ICONS = {Icons.NOTE, Icons.TIMER, Icons.CLOCK, Icons.TORCH, Icons.FACE, Icons.BATT, Icons.BELL};
 
     private void pageSwitches() {
-        String[] n = {"Music + synced lyrics", "Timer", "Clock + calendar + alarm", "Flashlight", "Face unlock", "Battery", "Notifications"};
+        String[] n = {"Music + synced lyrics", "Timer", "Clock + calendar + alarm", "Flashlight", "Face + fingerprint (lock screen only)", "Battery", "Notifications"};
         for (int i = 0; i < n.length; i++) {
             final int bit = 1 << i;
             toggleI(PG_ICONS[i], n[i], null, (cfg.islandFeat & bit) != 0, v -> cfg.islandFeat = v ? (cfg.islandFeat | bit) : (cfg.islandFeat & ~bit));
@@ -157,12 +160,14 @@ public class MainActivity extends Activity {
         permRow("Island overlay", "Accessibility service", accOn(), "Open", v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         permRow("Music & live activities", "Notification access", notifOn(), "Open", v -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
         permRow("Calendar events", "Shown on the clock page", calOn(), "Allow", v -> requestPermissions(new String[]{Manifest.permission.READ_CALENDAR}, 1));
+        deniedHelp();
 
         label("Island", Icons.ISLAND);
         toggleI(Icons.ISLAND, "Dynamic Island", null, cfg.islandOn, v -> cfg.islandOn = v);
         toggle("Always show the camera pill", null, cfg.islandAlways, v -> cfg.islandAlways = v);
         seek("Position X", -150, 150, cfg.islandX, " dp", v -> cfg.islandX = v);
         seek("Position Y", -20, 120, cfg.islandY, " dp", v -> cfg.islandY = v);
+        seek("Position Z (size / depth)", 70, 130, cfg.islandZ, "%", v -> cfg.islandZ = v);
         seek("Idle width", 50, 220, cfg.islandW, " dp", v -> cfg.islandW = v);
         seek("Idle height", 16, 70, cfg.islandH, " dp", v -> cfg.islandH = v);
         seek("Expanded width", 220, 420, cfg.expW, " dp", v -> cfg.expW = v);
@@ -170,13 +175,24 @@ public class MainActivity extends Activity {
 
         label("Look", Icons.GLASS);
         toggleI(Icons.GLASS, "TRUE Liquid Glass UI", "Translucent glass with specular highlights", cfg.glass, v -> cfg.glass = v);
+        seek("Glass clearness", 0, 100, cfg.glassClear, "%", v -> cfg.glassClear = v);
         toggle("Enable outline", null, cfg.outlineOn, v -> cfg.outlineOn = v);
+        toggleI(Icons.ISLAND, "Better Outline", "Ring style like the iPhone lock pill. Uses the same colour + thickness below", cfg.betterOutline, v -> cfg.betterOutline = v);
         colors();
         seek("Outline thickness", 1, 14, cfg.outlineThick, " \u00D70.5dp", v -> cfg.outlineThick = v);
 
         label("Animation", Icons.WAVE);
         chips(AnimConfig.ANIMS, cfg.anim, i -> cfg.anim = i);
         seek("Animation speed", 60, 180, cfg.animSpeed, "%", v -> cfg.animSpeed = v);
+        if (cfg.anim == 3) {
+            seek("Stiffness (snap)", 100, 900, cfg.animStiff, "", v -> cfg.animStiff = v);
+            seek("Damping (low = bouncy)", 15, 120, cfg.animDamp, "%", v -> cfg.animDamp = v);
+        }
+        box.addView(new GraphView(), lp(-1, dp(150), 8, 0));
+
+        label("Pills", Icons.LIST);
+        toggleI(Icons.LIST, "Pill style (stackable)", "Music: cover, title + 3 lyric lines. Notifications: app logo + text. They stack", cfg.pills, v -> cfg.pills = v);
+        toggle("Keep pills visible", "Off = pills show for a few seconds then tuck away", cfg.pillsKeep, v -> cfg.pillsKeep = v);
 
         label("Pages", Icons.LIST);
         pageSwitches();
@@ -184,16 +200,80 @@ public class MainActivity extends Activity {
         toggleI(Icons.NOTE, "Synced lyrics (needs internet)", null, cfg.lyrics, v -> cfg.lyrics = v);
 
         label("Behaviour", Icons.GEAR);
-        toggle("Fade over control center / shade", null, cfg.shadeFade, v -> cfg.shadeFade = v);
+        toggle("Hide over control center / shade", "Island disappears while they are open", cfg.shadeFade, v -> cfg.shadeFade = v);
         toggleI(Icons.SOUND, "Sound effects", null, cfg.sfx, v -> cfg.sfx = v);
 
         label("Try it", Icons.PLAY);
-        String[] nm = {"Music", "Timer", "Clock", "Flashlight", "Face unlock", "Battery"};
+        String[] nm = {"Music", "Timer", "Clock", "Flashlight", "Face / fingerprint", "Battery"};
         for (int i = 0; i < nm.length; i++) {
             final int pg = i;
             box.addView(iconButton(PG_ICONS[i], "Preview " + nm[i], v -> HyperService.preview(pg)), lp(-1, -2, 8, 0));
         }
         box.addView(iconButton(Icons.PLAY, "Replay intro", v -> { cfg.setupDone = false; step = 0; cfg.save(); render(); }), lp(-1, -2, 14, 0));
+    }
+
+    // ------------------------------------------------------- "Access denied" fix
+
+    private void deniedHelp() {
+        LinearLayout r = iconButton(Icons.HELP, "Access denied / can't turn it on?", v -> showDeniedHelp());
+        box.addView(r, lp(-1, -2, 8, 0));
+    }
+
+    private void showDeniedHelp() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Fix: access denied")
+                .setMessage("Android blocks accessibility for apps installed outside the Play Store:\n\n"
+                        + "1. Tap OPEN APP INFO below\n"
+                        + "2. Tap the 3 dots (top right)\n"
+                        + "3. Tap \"Allow restricted settings\" and confirm\n"
+                        + "4. Come back and turn on Dynamic IsRon in Accessibility\n\n"
+                        + "No 3 dots? Try to enable it once first (it fails), then the option appears.\n"
+                        + "Xiaomi / HyperOS: also set Autostart ON and Battery saver = No restrictions for this app.")
+                .setPositiveButton("Open app info", (dd, w) -> startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))))
+                .setNeutralButton("Accessibility", (dd, w) -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    /** Live graph of the spring that drives the island (open animation, 0 -> 1). */
+    private final class GraphView extends View {
+        private final android.graphics.Paint g = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path path = new android.graphics.Path();
+        GraphView() { super(MainActivity.this); setBackground(rounded(CARD, 18)); }
+        @Override protected void onDraw(android.graphics.Canvas c) {
+            float w = getWidth(), h = getHeight(), px = dp(14), py = dp(26);
+            float[] s = cfg.spring();
+            float x = 0f, v = 0f, T = 0.9f, dt = 0.004f;
+            float top = 1.45f;
+            g.setStyle(android.graphics.Paint.Style.STROKE);
+            g.setStrokeWidth(dp(1));
+            g.setColor(0x33FFFFFF);
+            float y1 = h - py - (h - 2 * py) * (1f / top);
+            c.drawLine(px, y1, w - px, y1, g);
+            c.drawLine(px, h - py, w - px, h - py, g);
+            g.setStrokeWidth(dp(3));
+            g.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            g.setColor(ACCENT);
+            path.reset();
+            float peak = 0f;
+            for (float t = 0f; t <= T; t += dt) {
+                v += (s[0] * (1f - x) - s[1] * v) * dt;
+                x += v * dt;
+                peak = Math.max(peak, x);
+                float gx = px + (w - 2 * px) * (t / T);
+                float gy = h - py - (h - 2 * py) * (Math.max(0f, Math.min(top, x)) / top);
+                if (t == 0f) path.moveTo(gx, gy); else path.lineTo(gx, gy);
+            }
+            c.drawPath(path, g);
+            g.setStyle(android.graphics.Paint.Style.FILL);
+            g.setTextSize(dp(11));
+            g.setColor(MUTED);
+            c.drawText("Animation graph: 0 to " + (int) (T * 1000) + " ms   overshoot " + Math.max(0, Math.round((peak - 1f) * 100)) + "%", px, dp(17), g);
+        }
+        @Override public boolean onTouchEvent(android.view.MotionEvent e) {
+            if (e.getAction() == android.view.MotionEvent.ACTION_UP) HyperService.preview(IslandView.P_CLOCK);
+            return true;
+        }
     }
 
     // --------------------------------------------------------------------- widgets
@@ -249,7 +329,7 @@ public class MainActivity extends Activity {
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int p, boolean u) {
                 tv.setText(ti + ": " + (p + min) + unit);
-                if (u) cb.on(p + min);
+                if (u) { cb.on(p + min); for (int q = 0; q < box.getChildCount(); q++) if (box.getChildAt(q) instanceof GraphView) box.getChildAt(q).invalidate(); }
             }
             @Override public void onStartTrackingTouch(SeekBar s) { }
             @Override public void onStopTrackingTouch(SeekBar s) { applyAll(); HyperService.preview(IslandView.P_CLOCK); }

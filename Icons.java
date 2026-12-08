@@ -9,7 +9,7 @@ import android.graphics.RectF;
 final class Icons {
     static final int NOTE = 0, TIMER = 1, CLOCK = 2, TORCH = 3, FACE = 4, BATT = 5, BELL = 6, CALL = 7, NAV = 8,
             DOWNLOAD = 9, CALENDAR = 10, CHECK = 11, ISLAND = 12, GLASS = 13, WAVE = 14, SOUND = 15, GEAR = 16,
-            LOCK = 17, BOLT = 18, LIST = 19, PLAY = 20;
+            LOCK = 17, BOLT = 18, LIST = 19, PLAY = 20, FINGER = 21, HELP = 22;
     private static final Path P = new Path();
     private static final RectF R = new RectF();
 
@@ -167,6 +167,23 @@ final class Icons {
                     c.drawLine(-0.3f, i * 0.55f, 0.85f, i * 0.55f, p);
                     c.drawLine(-0.85f, i * 0.55f, -0.75f, i * 0.55f, p);
                 }
+                break;
+            case FINGER: { // fingerprint: concentric arcs
+                float[] r = {0.25f, 0.5f, 0.75f, 1.0f};
+                for (int k = 0; k < r.length; k++) {
+                    R.set(-r[k], -r[k], r[k], r[k]);
+                    c.drawArc(R, 200f + k * 6f, 250f - k * 10f, false, p);
+                }
+                c.drawLine(0f, 0.05f, 0f, 0.55f, p);
+                break;
+            }
+            case HELP:
+                R.set(-0.9f, -0.9f, 0.9f, 0.9f);
+                c.drawOval(R, p);
+                P.moveTo(-0.3f, -0.3f); P.cubicTo(-0.3f, -0.75f, 0.4f, -0.75f, 0.4f, -0.3f);
+                P.cubicTo(0.4f, 0.05f, 0f, 0.1f, 0f, 0.4f);
+                c.drawPath(P, p);
+                c.drawPoint(0f, 0.65f, p);
                 break;
             default: // PLAY
                 p.setStyle(Paint.Style.FILL);

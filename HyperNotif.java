@@ -58,6 +58,7 @@ public class HyperNotif extends NotificationListenerService {
             l.kind = kind;
             l.title = ti != null ? ti.toString() : app;
             l.text = tx != null ? tx.toString() : "";
+            l.icon = s.appIcon(sbn.getPackageName());
             l.progress = max > 0 ? Math.max(0f, Math.min(1f, cur / (float) max)) : -1f;
             s.liveSet(l);
             return;
@@ -65,7 +66,7 @@ public class HyperNotif extends NotificationListenerService {
         if (!popup) return;
         if ((s.cfg().islandFeat & AnimConfig.F_NOTIF) == 0) return;
         if ((n.flags & (Notification.FLAG_ONGOING_EVENT | Notification.FLAG_GROUP_SUMMARY)) != 0) return;
-        s.island.notif(app + (ti != null ? "  \u2022  " + ti : ""), tx != null ? tx.toString() : "");
+        s.island.notif(app + (ti != null ? "  \u2022  " + ti : ""), tx != null ? tx.toString() : "", s.appIcon(sbn.getPackageName()));
         Sfx.play(s.cfg(), Sfx.TICK);
     }
 }
